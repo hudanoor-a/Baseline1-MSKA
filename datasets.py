@@ -17,6 +17,7 @@ class S2T_Dataset(Dataset.Dataset):
         self.args = args
         self.training_refurbish = training_refurbish
         self.clip_len = 400
+        self.ctc_safe_sampling = config['data'].get('ctc_safe_sampling', False)
         if phase == 'train':
             self.tmin, self.tmax = 0.5, 1.5
         else:
@@ -108,9 +109,17 @@ class S2T_Dataset(Dataset.Dataset):
 
     def collate_fn(self, batch):
         tgt_batch, keypoint_batch, src_length_batch, name_batch, text_batch = [], [], [], [], []
-        for name_sample, keypoint_sample, tgt_sample, text, length in batch:
-            # TODO add get_selected_index return index and valid len
-            index, valid_len = self.get_selected_index(length)
+        gloss_input = self.tokenizer([sample[2] for sample in batch])
+        for idx, (name_sample, keypoint_sample, tgt_sample, text, length) in enumerate(batch):
+            minimum_steps = 0
+            if self.ctc_safe_sampling and self.phase == 'train':
+                target_length = int(gloss_input['gls_lengths'][idx])
+                labels = gloss_input['gloss_labels'][idx, :target_length]
+                minimum_steps = target_length + int((labels[1:] == labels[:-1]).sum())
+            try:
+                index, valid_len = self.get_selected_index(length, minimum_steps)
+            except ValueError as error:
+                raise ValueError(f"{name_sample}: {error}") from error
             if keypoint_sample is not None:
                 keypoint_batch.append(torch.stack([keypoint_sample[:, i, :] for i in index], dim=1))
             src_length_batch.append(valid_len)
@@ -132,7 +141,6 @@ class S2T_Dataset(Dataset.Dataset):
         src_length_batch = torch.tensor(src_length_batch)
         new_src_lengths = (((src_length_batch - 1) / 2) + 1).long()
         new_src_lengths = (((new_src_lengths - 1) / 2) + 1).long()
-        gloss_input = self.tokenizer(tgt_batch)
         max_len = max(new_src_lengths)
         mask = torch.zeros(new_src_lengths.shape[0], 1, max_len)
         for i in range(new_src_lengths.shape[0]):
@@ -184,7 +192,7 @@ class S2T_Dataset(Dataset.Dataset):
 
         return points_scaled
 
-    def get_selected_index(self, vlen):
+    def get_selected_index(self, vlen, min_ctc_steps=0):
         if self.tmin == 1 and self.tmax == 1:
             if vlen <= self.clip_len:
                 frame_index = np.arange(vlen)
@@ -204,6 +212,11 @@ class S2T_Dataset(Dataset.Dataset):
             return frame_index, valid_len
         min_len = min(int(self.tmin * vlen), self.clip_len)
         max_len = min(self.clip_len, int(self.tmax * vlen))
+        if min_ctc_steps:
+            # Training rounds sampled frame counts up to the next multiple of four.
+            min_len = max(min_len, 4 * (min_ctc_steps - 1) + 1)
+            if min_len > max_len:
+                raise ValueError(f"sampling cannot provide {min_ctc_steps} CTC steps from {vlen} frames")
         selected_len = np.random.randint(min_len, max_len + 1)
         if (selected_len % 4) != 0:
             selected_len += (4 - (selected_len % 4))
