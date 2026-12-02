@@ -77,7 +77,7 @@ def mapping_for_config(schema, streams):
     return required, scale
 
 
-def make_pose(source, schema, required, scale):
+def make_pose(source, schema, required, scale, *, verbose=True):
     raw = np.load(source, mmap_mode="r", allow_pickle=False)
     if raw.ndim != 2 or raw.shape[1] != schema["feature_width"] or raw.shape[0] < 4:
         raise ValueError(f"{source}: expected [T, {schema['feature_width']}] with T >= 4, got {raw.shape}")
@@ -102,12 +102,13 @@ def make_pose(source, schema, required, scale):
         ]
         absent = np.all(raw[:, start:stop] == 0, axis=1)
         observed[np.ix_(absent, joints)] = False
-        if absent.any():
+        if verbose and absent.any():
             print(f"{source.name}: {part} block is all zero in {absent.sum()} frames")
     xy = pose[:, required, :2]
     available = observed[:, required]
     outside = available & np.any((xy < 0) | (xy > 1), axis=-1)
-    print(f"{source.name}: {len(raw)} frames, {outside.sum()}/{available.sum()} present XY pairs outside [0, 1]")
+    if verbose:
+        print(f"{source.name}: {len(raw)} frames, {outside.sum()}/{available.sum()} present XY pairs outside [0, 1]")
     if schema["y_axis"] == "up":
         pose[:, required, 1] = 1 - pose[:, required, 1]
     # Midpoint virtual pixels map to zero XY in MSKA evaluation preprocessing.

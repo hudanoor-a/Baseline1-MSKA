@@ -158,7 +158,7 @@ def main(args, config):
 
     print(f"Start training for {args.epochs} epochs")
     start_time = time.time()
-    min_loss = 200
+    min_loss = float('inf')
     bleu_4 = 0
     for epoch in range(args.start_epoch, args.epochs):
         scheduler.step()
@@ -214,7 +214,7 @@ def main(args, config):
             f.write(json.dumps(log_stats) + "\n")
 
         # Last epoch
-    test_on_last_epoch = True
+    test_on_last_epoch = config['training'].get('test_on_last_epoch', True)
     if test_on_last_epoch:
         checkpoint = torch.load(str(output_dir) + '/best_checkpoint.pth', map_location='cpu')
         model.load_state_dict(checkpoint['model'], strict=True)
@@ -288,11 +288,12 @@ def evaluate(args, config, dev_dataloader, model, tokenizer, epoch, beam_size=1,
                                                                          input_lengths=output['input_lengths'])
                     batch_pred_gls = tokenizer.convert_ids_to_tokens(ctc_decode_output)
                     for name, gls_hyp, gls_ref in zip(src_input['name'], batch_pred_gls, src_input['gloss']):
-                        results[name][f'{logits_name}gls_hyp'] = \
-                            ' '.join(gls_hyp).upper() if tokenizer.lower_case \
-                                else ' '.join(gls_hyp)
-                        results[name]['gls_ref'] = gls_ref.upper() if tokenizer.lower_case \
-                            else gls_ref
+                        hypothesis = ' '.join(gls_hyp)
+                        if tokenizer.lower_case:
+                            normalize_case = str.lower if config['data']['dataset_name'].lower() == 'psl' else str.upper
+                            hypothesis, gls_ref = normalize_case(hypothesis), normalize_case(gls_ref)
+                        results[name][f'{logits_name}gls_hyp'] = hypothesis
+                        results[name]['gls_ref'] = gls_ref
             if do_translation:
                 generate_output = model.generate_txt(
                     transformer_inputs=output['transformer_inputs'],
@@ -303,7 +304,8 @@ def evaluate(args, config, dev_dataloader, model, tokenizer, epoch, beam_size=1,
             metric_logger.update(loss=output['total_loss'].item())
         if do_recognition:
             evaluation_results = {}
-            evaluation_results['wer'] = 200
+            evaluation_results['wer'] = float('inf')
+            selection_head = config['data'].get('wer_selection_head')
             for hyp_name in results[name].keys():
                 if not 'gls_hyp' in hyp_name:
                     continue
@@ -317,9 +319,17 @@ def evaluate(args, config, dev_dataloader, model, tokenizer, epoch, beam_size=1,
                 elif config['data']['dataset_name'].lower() == 'csl-daily':
                     gls_ref = [results[n]['gls_ref'] for n in results]
                     gls_hyp = [results[n][hyp_name] for n in results]
+                elif config['data']['dataset_name'].lower() == 'psl':
+                    gls_ref = [' '.join(results[n]['gls_ref'].split()) for n in results]
+                    gls_hyp = [' '.join(results[n][hyp_name].split()) for n in results]
                 wer_results = wer_list(hypotheses=gls_hyp, references=gls_ref)
                 evaluation_results[k + 'wer_list'] = wer_results
-                evaluation_results['wer'] = min(wer_results['wer'], evaluation_results['wer'])
+                if selection_head is None:
+                    evaluation_results['wer'] = min(wer_results['wer'], evaluation_results['wer'])
+                elif k.rstrip('_') == selection_head:
+                    evaluation_results['wer'] = wer_results['wer']
+            if selection_head is not None and evaluation_results['wer'] == float('inf'):
+                raise ValueError(f"Configured WER selection head {selection_head!r} was not evaluated")
             metric_logger.update(wer=evaluation_results['wer'])
 
         if do_translation:
