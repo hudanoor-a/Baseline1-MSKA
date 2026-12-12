@@ -15,7 +15,6 @@ import random
 import wandb
 from pathlib import Path
 import math
-import sys
 from typing import Iterable
 from loguru import logger
 
@@ -78,6 +77,7 @@ def init_ddp(local_rank):
 
 def main(args, config):
     utils.init_distributed_mode(args)
+    args.run = setup_run(args, config)
     print(args)
     device = torch.device(args.device)
     # fix the seed for reproducibility
@@ -109,14 +109,22 @@ def main(args, config):
                                 collate_fn=dev_data.collate_fn,
                                 pin_memory=args.pin_mem)
 
-    test_data = S2T_Dataset(path=config['data']['test_label_path'], tokenizer=tokenizer, config=config, args=args,
-                            phase='test', training_refurbish=True)
-    print(test_data)
-    test_dataloader = DataLoader(test_data,
-                                 batch_size=args.batch_size,
-                                 num_workers=args.num_workers,
-                                 collate_fn=test_data.collate_fn,
-                                 pin_memory=args.pin_mem)
+    if not args.eval and not len(train_dataloader):
+        raise ValueError("Training has no batches. Check split size and batch size.")
+    if not len(dev_dataloader):
+        raise ValueError("Validation split is empty.")
+    test_on_last_epoch = config['training'].get('test_on_last_epoch', True)
+    if args.eval or test_on_last_epoch:
+        test_data = S2T_Dataset(path=config['data']['test_label_path'], tokenizer=tokenizer, config=config, args=args,
+                                phase='test', training_refurbish=True)
+        print(test_data)
+        test_dataloader = DataLoader(test_data,
+                                     batch_size=args.batch_size,
+                                     num_workers=args.num_workers,
+                                     collate_fn=test_data.collate_fn,
+                                     pin_memory=args.pin_mem)
+        if not len(test_dataloader):
+            raise ValueError("Test split is empty.")
 
     print(f"Creating model:")
     model = SignLanguageModel(cfg=config, args=args)
@@ -132,7 +140,7 @@ def main(args, config):
     n_parameters = utils.count_parameters_in_MB(model)
     print(f'number of params: {n_parameters}M')
     optimizer = build_optimizer(config=config['training']['optimization'], model=model)
-    scheduler, scheduler_type = build_scheduler(config=config['training']['optimization'], optimizer=optimizer)
+    scheduler, _ = build_scheduler(config=config['training']['optimization'], optimizer=optimizer)
     output_dir = Path(config['training']['model_dir'])
     if args.resume:
         checkpoint = torch.load(args.resume, map_location='cpu')
@@ -158,11 +166,11 @@ def main(args, config):
 
     print(f"Start training for {args.epochs} epochs")
     start_time = time.time()
-    min_loss = 200
+    min_loss = float('inf')
     bleu_4 = 0
     for epoch in range(args.start_epoch, args.epochs):
-        scheduler.step()
         train_stats = train_one_epoch(args, model, tokenizer, train_dataloader, optimizer, device, epoch)
+        scheduler.step()
         checkpoint_paths = [output_dir / f'checkpoint.pth']
         for checkpoint_path in checkpoint_paths:
             utils.save_on_master({
@@ -214,7 +222,6 @@ def main(args, config):
             f.write(json.dumps(log_stats) + "\n")
 
         # Last epoch
-    test_on_last_epoch = True
     if test_on_last_epoch:
         checkpoint = torch.load(str(output_dir) + '/best_checkpoint.pth', map_location='cpu')
         model.load_state_dict(checkpoint['model'], strict=True)
@@ -250,14 +257,12 @@ def train_one_epoch(args, model: torch.nn.Module, criterion,
     for step, (src_input) in enumerate(metric_logger.log_every(data_loader, print_freq, header)):
         optimizer.zero_grad()
         output = model(src_input)
-        with torch.autograd.set_detect_anomaly(True):
-            output['total_loss'].backward()
-        optimizer.step()
-        model.zero_grad()
-        loss_value = output['total_loss'].item()
+        loss = output['total_loss']
+        loss_value = loss.item()
         if not math.isfinite(loss_value):
-            print("Loss is {}, stopping training".format(loss_value))
-            sys.exit(1)
+            raise FloatingPointError(f"Nonfinite training loss at epoch {epoch + 1}, batch {step + 1}: {loss_value}")
+        loss.backward()
+        optimizer.step()
         metric_logger.update(loss=loss_value)
         metric_logger.update(lr=optimizer.param_groups[0]["lr"])
     if args.run:
@@ -288,11 +293,12 @@ def evaluate(args, config, dev_dataloader, model, tokenizer, epoch, beam_size=1,
                                                                          input_lengths=output['input_lengths'])
                     batch_pred_gls = tokenizer.convert_ids_to_tokens(ctc_decode_output)
                     for name, gls_hyp, gls_ref in zip(src_input['name'], batch_pred_gls, src_input['gloss']):
-                        results[name][f'{logits_name}gls_hyp'] = \
-                            ' '.join(gls_hyp).upper() if tokenizer.lower_case \
-                                else ' '.join(gls_hyp)
-                        results[name]['gls_ref'] = gls_ref.upper() if tokenizer.lower_case \
-                            else gls_ref
+                        hypothesis = ' '.join(gls_hyp)
+                        if tokenizer.lower_case:
+                            normalize_case = str.lower if config['data']['dataset_name'].lower() == 'psl' else str.upper
+                            hypothesis, gls_ref = normalize_case(hypothesis), normalize_case(gls_ref)
+                        results[name][f'{logits_name}gls_hyp'] = hypothesis
+                        results[name]['gls_ref'] = gls_ref
             if do_translation:
                 generate_output = model.generate_txt(
                     transformer_inputs=output['transformer_inputs'],
@@ -300,10 +306,14 @@ def evaluate(args, config, dev_dataloader, model, tokenizer, epoch, beam_size=1,
                 for name, txt_hyp, txt_ref in zip(src_input['name'], generate_output['decoded_sequences'],
                                                   src_input['text']):
                     results[name]['txt_hyp'], results[name]['txt_ref'] = txt_hyp, txt_ref
-            metric_logger.update(loss=output['total_loss'].item())
+            loss_value = output['total_loss'].item()
+            if not math.isfinite(loss_value):
+                raise FloatingPointError(f"Nonfinite evaluation loss at batch {step + 1}: {loss_value}")
+            metric_logger.update(loss=loss_value)
         if do_recognition:
             evaluation_results = {}
-            evaluation_results['wer'] = 200
+            evaluation_results['wer'] = float('inf')
+            selection_head = config['data'].get('wer_selection_head')
             for hyp_name in results[name].keys():
                 if not 'gls_hyp' in hyp_name:
                     continue
@@ -317,9 +327,17 @@ def evaluate(args, config, dev_dataloader, model, tokenizer, epoch, beam_size=1,
                 elif config['data']['dataset_name'].lower() == 'csl-daily':
                     gls_ref = [results[n]['gls_ref'] for n in results]
                     gls_hyp = [results[n][hyp_name] for n in results]
+                elif config['data']['dataset_name'].lower() == 'psl':
+                    gls_ref = [' '.join(results[n]['gls_ref'].split()) for n in results]
+                    gls_hyp = [' '.join(results[n][hyp_name].split()) for n in results]
                 wer_results = wer_list(hypotheses=gls_hyp, references=gls_ref)
                 evaluation_results[k + 'wer_list'] = wer_results
-                evaluation_results['wer'] = min(wer_results['wer'], evaluation_results['wer'])
+                if selection_head is None:
+                    evaluation_results['wer'] = min(wer_results['wer'], evaluation_results['wer'])
+                elif k.rstrip('_') == selection_head:
+                    evaluation_results['wer'] = wer_results['wer']
+            if selection_head is not None and evaluation_results['wer'] == float('inf'):
+                raise ValueError(f"Configured WER selection head {selection_head!r} was not evaluated")
             metric_logger.update(wer=evaluation_results['wer'])
 
         if do_translation:
@@ -331,8 +349,8 @@ def evaluate(args, config, dev_dataloader, model, tokenizer, epoch, beam_size=1,
                 print('{} {:.2f}'.format(k, v))
             print('ROUGE: {:.2f}'.format(rouge_score))
             evaluation_results['rouge'], evaluation_results['bleu'] = rouge_score, bleu_dict
-            wandb.log({'eval/BLEU4': bleu_dict['bleu4']})
-            wandb.log({'eval/ROUGE': rouge_score})
+            if args.run:
+                args.run.log({'eval/BLEU4': bleu_dict['bleu4'], 'eval/ROUGE': rouge_score})
             metric_logger.update(bleu1=bleu_dict['bleu1'])
             metric_logger.update(bleu2=bleu_dict['bleu2'])
             metric_logger.update(bleu3=bleu_dict['bleu3'])
@@ -349,12 +367,14 @@ def evaluate(args, config, dev_dataloader, model, tokenizer, epoch, beam_size=1,
 
 
 def setup_run(args, config):
+    if args.eval or config['training']['wandb'] == 'disabled':
+        return None
     if args.log_all:
-        os.environ["WANDB_MODE"] = config['training']['wandb'] if not args.eval else 'disabled'
+        os.environ["WANDB_MODE"] = config['training']['wandb']
         run = wandb.init(
             entity=args.entity,
             project=args.project,
-            group=args.output_dir.split('/')[-1],
+            group=Path(config['training']['model_dir']).name,
             config=config,
         )
         run.define_metric("epoch")
@@ -362,7 +382,7 @@ def setup_run(args, config):
         run.define_metric("dev/*", step_metric="epoch")
     else:
         if utils.is_main_process():
-            os.environ["WANDB_MODE"] = config['training']['wandb'] if not args.eval else 'disabled'
+            os.environ["WANDB_MODE"] = config['training']['wandb']
             run = wandb.init(
                 entity=args.entity,
                 project=args.project,
@@ -381,9 +401,7 @@ if __name__ == '__main__':
     os.environ["TOKENIZERS_PARALLELISM"] = "false"
     parser = argparse.ArgumentParser('Visual-Language-Pretraining (VLP) V2 scripts', parents=[get_args_parser()])
     args = parser.parse_args()
-    with open(args.config, 'r+', encoding='utf-8') as f:
+    with open(args.config, encoding='utf-8') as f:
         config = yaml.load(f, Loader=yaml.FullLoader)
-    # wandb.init a run if logging, otherwise return None
-    args.run = setup_run(args, config)
     Path(config['training']['model_dir']).mkdir(parents=True, exist_ok=True)
     main(args, config)

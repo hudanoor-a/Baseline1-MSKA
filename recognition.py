@@ -9,7 +9,7 @@ from Visualhead import VisualHead
 from itertools import groupby
 
 
-def ctc_decode_func(tf_gloss_logits, input_lengths, beam_size):
+def ctc_decode_func(tf_gloss_logits, input_lengths, beam_size, collapse_decoded_repeats=True):
     ctc_decode, _ = tf.nn.ctc_beam_search_decoder(
         inputs=tf_gloss_logits,
         sequence_length=input_lengths.cpu().detach().numpy(),
@@ -22,6 +22,8 @@ def ctc_decode_func(tf_gloss_logits, input_lengths, beam_size):
         tmp_gloss_sequences[dense_idx[0]].append(
             ctc_decode.values[value_idx].numpy() + 1
         )
+    if not collapse_decoded_repeats:
+        return tmp_gloss_sequences
     decoded_gloss_sequences = []
     for seq_idx in range(0, len(tmp_gloss_sequences)):
         decoded_gloss_sequences.append(
@@ -338,7 +340,8 @@ class Recognition(nn.Module):
         decoded_gloss_sequences = ctc_decode_func(
             tf_gloss_logits=tf_gloss_logits,
             input_lengths=input_lengths,
-            beam_size=beam_size
+            beam_size=beam_size,
+            collapse_decoded_repeats=self.cfg.get('collapse_decoded_repeats', True),
         )
         return decoded_gloss_sequences
 

@@ -115,6 +115,7 @@ def audit(args):
     annotations = read_annotations(args.annotations, args.sheet, loader_lower_case, issue)
     matched, signers = set(), set()
     layouts, lengths, shapes, dtypes = Counter(), Counter(), Counter(), Counter()
+    raw_feature_widths = Counter()
     folders = 0
     for folder in sorted(args.root.glob("signer*/sentence*")):
         if not folder.is_dir():
@@ -144,19 +145,30 @@ def audit(args):
             except (OSError, ValueError, EOFError) as error:
                 issue("error", "invalid_pose", f"{label}: {error}")
                 continue
-            shapes["x".join(map(str, shape[-2:]))] += 1
+            flattened = len(shape) == 2 and shape[1] == 1662
+            if flattened:
+                raw_feature_widths[shape[1]] += 1
+            else:
+                shapes["x".join(map(str, shape[-2:]))] += 1
+                if shape[-2] <= max_joint or shape[-1] != CHANNELS:
+                    issue("error", "pose_shape_mismatch", f"{label}: {shape}")
             dtypes[dtype] += 1
             poses.append((label, shape))
-            if shape[-2] <= max_joint or shape[-1] != CHANNELS:
-                issue("error", "pose_shape_mismatch", f"{label}: {shape}")
             if has_zeros:
-                issue("warning", "all_zero_landmarks", label)
+                issue("warning", "all_zero_pose_rows" if flattened else "all_zero_landmarks", label)
         ranks = {len(shape) for _, shape in poses}
         if len(ranks) > 1:
             issue("error", "mixed_array_ranks", location)
         if len(poses) != len(files) or len(ranks) != 1:
             continue
-        if ranks == {2}:
+        flattened_count = sum(len(shape) == 2 and shape[1] == 1662 for _, shape in poses)
+        if flattened_count:
+            if flattened_count != len(poses):
+                issue("error", "mixed_flattened_layouts", location)
+                continue
+            layouts["flattened_take_files"] += 1
+            clips = [(label, shape[0]) for label, shape in poses]
+        elif ranks == {2}:
             layouts["frame_files"] += 1
             if len({shape for _, shape in poses}) != 1:
                 issue("error", "inconsistent_frame_shapes", location)
@@ -215,11 +227,13 @@ def audit(args):
         "inferred_clips": sum(lengths.values()),
         "folder_layout_counts": layouts,
         "joint_channel_shape_file_counts": shapes,
+        "raw_feature_width_file_counts": raw_feature_widths,
         "dtype_file_counts": dtypes,
         "frame_count_clip_histogram": dict(sorted(lengths.items())),
         "issues": issues,
         "manual_checks": [
-            "Confirm whether each rank-3 array is a whole clip or a chunk of a clip.",
+            "Verify MSKA joint and channel counts after mapping the raw 1662-feature takes.",
+            "For rank-3 inputs, confirm each array is a complete take.",
             "Confirm landmark identities/order, left/right semantics, coordinate units and third channel.",
             "Confirm FPS, frame numbering and whether zero landmarks indicate missing detections.",
             "Verify signer/session split leakage and train-vocabulary coverage after defining splits.",

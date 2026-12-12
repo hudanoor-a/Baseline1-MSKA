@@ -1,0 +1,48 @@
+{
+  "config": "configs\\phoenix-2014t_s2g.yaml",
+  "directly_loadable_by_mska": false,
+  "numeric_checks_passed": false,
+  "minimum_joints_from_config": 133,
+  "required_channels": 3,
+  "model_temporal_stride": 4,
+  "signers": [],
+  "annotation_ids": 65,
+  "matched_annotation_ids": 0,
+  "sentence_folders": 0,
+  "inferred_clips": 0,
+  "folder_layout_counts": {},
+  "joint_channel_shape_file_counts": {},
+  "dtype_file_counts": {},
+  "frame_count_clip_histogram": {},
+  "issues": {
+    "no_sentence_folders": {
+      "level": "error",
+      "count": 1,
+      "examples": [
+        "C:\\Users\\DELL\\AppData\\Local\\Temp\\claude\\310cd573b14cfaba\\6cba8510-e50a-4239-a508-26d1fa794d51\\scratchpad\\empty_psl"
+      ]
+    },
+    "annotation_without_pose_folder": {
+      "level": "warning",
+      "count": 65,
+      "examples": [
+        "1",
+        "2",
+        "3",
+        "4",
+        "5",
+        "6",
+        "7",
+        "8",
+        "9",
+        "10"
+      ]
+    }
+  },
+  "manual_checks": [
+    "Confirm whether each rank-3 array is a whole clip or a chunk of a clip.",
+    "Confirm landmark identities/order, left/right semantics, coordinate units and third channel.",
+    "Confirm FPS, frame numbering and whether zero landmarks indicate missing detections.",
+    "Verify signer/session split leakage and train-vocabulary coverage after defining splits."
+  ]
+}

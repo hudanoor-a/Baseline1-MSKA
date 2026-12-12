@@ -34,3 +34,12 @@ histograms. Passing the automated checks still requires the manual checks below.
 | CTC errors, potential empty clips, or cropping | Ensure sampled output length is at least the number of gloss tokens plus adjacent identical token pairs. The current collator uses a 400-frame cap, center crops in evaluation, and reduces temporal length by a factor of four. Adjust sampling, cap, or stride if needed and keep masks and actual output lengths synchronized. Inspect long clips to confirm the crop preserves the annotated content. Validate repeated-gloss decoding because the beam decoder is followed by an additional collapse. |
 | PSL train, dev, and test preparation | Decide the split protocol before generating files. When evaluating unseen signers, split by signer and check source-session and recording overlap. Build the vocabulary from train only, reserve blank ID 0, include padding and unknown tokens, and report unseen glosses. Point both tokenizer config sections at the same vocabulary. |
 | PSL training and evaluation | Add a PSL S2G config referencing the three generated split files or implement a direct loader with the same contract. Add PSL handling in `train.py` so WER uses consistent normalization on both references and hypotheses. Initialize from scratch for the selected baseline and verify a forward/backward batch, validation, and checkpoint reload before a full run. |
+
+## Deferred pose-quality review
+
+Proceed with the signer-disjoint S2G baseline using the pilot mapping and
+the existing 400-frame evaluation crop. If training or evaluation results
+look unreliable, review the original video overlays and source
+`part_detected` masks for missing hands and facial landmarks. Check whether
+evaluation crops remove annotated signing in takes longer than 400 frames.
+Use `pose_sources.csv` to locate the source archives.

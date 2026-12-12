@@ -43,10 +43,6 @@ import seaborn as sns
 from torchvision.utils import save_image, make_grid
 
 
-def is_main_process():
-    return 'WORLD_SIZE' not in os.environ or os.environ['WORLD_SIZE']=='1' or os.environ['LOCAL_RANK']=='0'
-
-
 class SmoothedValue(object):
     """Track a series of values and provide access to smoothed values over a
     window or the global series average.
@@ -145,7 +141,6 @@ class MetricLogger(object):
         self.meters[name] = meter
 
     def log_every(self, iterable, print_freq, header=None):
-        i = 0
         if not header:
             header = ''
         start_time = time.time()
@@ -161,53 +156,32 @@ class MetricLogger(object):
             'time: {time}',
             'data: {data}'
         ]
-        if torch.cuda.is_available():
+        use_cuda = torch.cuda.is_available()
+        if use_cuda:
             log_msg.append('max mem: {memory:.0f}')
         log_msg = self.delimiter.join(log_msg)
-        MB = 1024.0 * 1024.0
-        for obj in iterable:
+        total_steps = len(iterable)
+        main_process = is_main_process()
+        for i, obj in enumerate(iterable):
             data_time.update(time.time() - end)
             yield obj
             iter_time.update(time.time() - end)
-            if i % print_freq == 0 or i == len(iterable) - 1:
-                eta_seconds = iter_time.global_avg * (len(iterable) - i)
-                eta_string = str(datetime.timedelta(seconds=int(eta_seconds)))
-                if torch.cuda.is_available() and torch.cuda.device_count() > 1:
-                    if os.environ['LOCAL_RANK'] == '0':
-                        if torch.cuda.is_available():
-                            print(log_msg.format(
-                                i, len(iterable), eta=eta_string,
-                                meters=str(self),
-                                time=str(iter_time), data=str(data_time),
-                                memory=torch.cuda.max_memory_allocated() / MB))
-                        else:
-                            print(log_msg.format(
-                                i, len(iterable), eta=eta_string,
-                                meters=str(self),
-                                time=str(iter_time), data=str(data_time)))
-                else:
-                    if torch.cuda.is_available():
-                        print(log_msg.format(
-                            i, len(iterable), eta=eta_string,
-                            meters=str(self),
-                            time=str(iter_time), data=str(data_time),
-                            memory=torch.cuda.max_memory_allocated() / MB))
-                    else:
-                        print(log_msg.format(
-                            i, len(iterable), eta=eta_string,
-                            meters=str(self),
-                            time=str(iter_time), data=str(data_time)))
-            i += 1
+            if main_process and (i % print_freq == 0 or i == total_steps - 1):
+                eta_seconds = iter_time.global_avg * (total_steps - i - 1)
+                stats = dict(
+                    eta=str(datetime.timedelta(seconds=int(eta_seconds))),
+                    meters=str(self), time=str(iter_time), data=str(data_time),
+                )
+                if use_cuda:
+                    stats['memory'] = torch.cuda.max_memory_allocated() / (1024.0 ** 2)
+                print(log_msg.format(i, total_steps, **stats))
             end = time.time()
-        total_time = time.time() - start_time
-        total_time_str = str(datetime.timedelta(seconds=int(total_time)))
-        if torch.cuda.is_available() and torch.cuda.device_count() > 1:
-            if os.environ['LOCAL_RANK'] == '0':
-                print('{} Total time: {} ({:.4f} s / it)'.format(
-                    header, total_time_str, total_time / len(iterable)))
-        else:
+        if main_process and total_steps:
+            total_time = time.time() - start_time
+            total_time_str = str(datetime.timedelta(seconds=int(total_time)))
             print('{} Total time: {} ({:.4f} s / it)'.format(
-                header, total_time_str, total_time / len(iterable)))
+                header, total_time_str, total_time / total_steps))
+
 
 def count_parameters_in_MB(model):
     # sum(p.numel() for p in model.parameters() if p.requires_grad)
@@ -268,7 +242,6 @@ def save_on_master(*args, **kwargs):
 
 
 def init_distributed_mode(args):
-    print(os.environ)
     if 'RANK' in os.environ and 'WORLD_SIZE' in os.environ:
         args.rank = int(os.environ["RANK"])
         args.world_size = int(os.environ['WORLD_SIZE'])
