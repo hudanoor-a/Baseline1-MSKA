@@ -55,6 +55,19 @@ def prepare(args):
         fold_spec = json.loads((REPO / "configs/psl_signer_folds.json").read_text(encoding="utf-8"))
         split_signers = fold_spec[str(args.fold)]
     takes = index_takes(args.root, labels, split_signers)
+    excluded_training = []
+    if args.fold is not None:
+        rules = json.loads((REPO / "configs/psl_verification_exclusions.json").read_text(encoding="utf-8"))
+        retained = []
+        for path, sentence in takes["train"]:
+            signer = path.parent.parent.name
+            reasons = [reason for reason, signers in rules.items() if sentence in signers.get(signer, [])]
+            if reasons:
+                excluded_training.append({"take_id": f"{signer}__{path.parent.name}__{path.stem}",
+                                          "reasons": reasons})
+            else:
+                retained.append((path, sentence))
+        takes["train"] = retained
     lower = config["gloss"].get("lower_case", True)
 
     def normalized(gloss):
@@ -67,6 +80,11 @@ def prepare(args):
         raise ValueError(f"Reserved glossary tokens in training annotations: {sorted(invalid)}")
     vocabulary = {**RESERVED, **{token: i for i, token in enumerate(sorted(train_tokens), len(RESERVED))}}
     summary = {"fold": args.fold, "vocabulary_size_including_specials": len(vocabulary), "lower_case": lower, "splits": {}}
+
+    summary["training_excluded_count"] = len(excluded_training)
+    summary["training_exclusions"] = excluded_training
+    if not takes["train"]:
+        raise ValueError("No training takes remain after exclusions.")
 
     if args.output.exists():
         raise FileExistsError(f"Output already exists: {args.output}")
