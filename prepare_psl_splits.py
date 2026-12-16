@@ -51,6 +51,9 @@ def prepare(args):
     streams = {name: dsta[name] for name in ("left", "right", "face", "body")}
     required, scale = mapping_for_config(schema, streams)
     split_signers = {split: getattr(args, f"{split}_signers") for split in SPLITS}
+    if args.fold is not None:
+        fold_spec = json.loads((REPO / "configs/psl_signer_folds.json").read_text(encoding="utf-8"))
+        split_signers = fold_spec[str(args.fold)]
     takes = index_takes(args.root, labels, split_signers)
     lower = config["gloss"].get("lower_case", True)
 
@@ -63,7 +66,7 @@ def prepare(args):
     if invalid:
         raise ValueError(f"Reserved glossary tokens in training annotations: {sorted(invalid)}")
     vocabulary = {**RESERVED, **{token: i for i, token in enumerate(sorted(train_tokens), len(RESERVED))}}
-    summary = {"vocabulary_size_including_specials": len(vocabulary), "lower_case": lower, "splits": {}}
+    summary = {"fold": args.fold, "vocabulary_size_including_specials": len(vocabulary), "lower_case": lower, "splits": {}}
 
     if args.output.exists():
         raise FileExistsError(f"Output already exists: {args.output}")
@@ -114,6 +117,7 @@ def main():
     parser.add_argument("root", type=Path)
     parser.add_argument("annotations", type=Path)
     parser.add_argument("--sheet")
+    parser.add_argument("--fold", type=int, choices=(0, 1, 2), help="Use the published three-fold signer assignments")
     parser.add_argument("--output", type=Path, default=Path("data/PSL"))
     parser.add_argument("--schema", type=Path, default=REPO / "psl_pose_schema.json")
     parser.add_argument("--config", type=Path, default=REPO / "configs/psl_s2g.yaml")

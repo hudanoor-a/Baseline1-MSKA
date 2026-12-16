@@ -1,0 +1,62 @@
+{
+  "0": {
+    "train": [
+      "signer02",
+      "signer03",
+      "signer04",
+      "signer05",
+      "signer07",
+      "signer08",
+      "signer10",
+      "signer11"
+    ],
+    "dev": [
+      "signer01",
+      "signer06"
+    ],
+    "test": [
+      "signer09",
+      "signer12"
+    ]
+  },
+  "1": {
+    "train": [
+      "signer01",
+      "signer03",
+      "signer04",
+      "signer06",
+      "signer09",
+      "signer10",
+      "signer11",
+      "signer12"
+    ],
+    "dev": [
+      "signer02",
+      "signer08"
+    ],
+    "test": [
+      "signer05",
+      "signer07"
+    ]
+  },
+  "2": {
+    "train": [
+      "signer01",
+      "signer02",
+      "signer05",
+      "signer06",
+      "signer07",
+      "signer08",
+      "signer09",
+      "signer12"
+    ],
+    "dev": [
+      "signer03",
+      "signer10"
+    ],
+    "test": [
+      "signer04",
+      "signer11"
+    ]
+  }
+}
