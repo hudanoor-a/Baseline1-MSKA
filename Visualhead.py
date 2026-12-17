@@ -106,8 +106,8 @@ class VisualHead(torch.nn.Module):
 
         #classification
         logits = self.gloss_output_layer(x) #B,T,V
-        gloss_probabilities_log = logits.log_softmax(2) 
-        gloss_probabilities = logits.softmax(2)
+        gloss_probabilities_log = logits.float().log_softmax(2)
+        gloss_probabilities = logits.float().softmax(2)
 
         if self.plus_conv_cfg!={}:
             B, Tout, D = x.shape

@@ -121,7 +121,7 @@ class S2T_Dataset(Dataset.Dataset):
             except ValueError as error:
                 raise ValueError(f"{name_sample}: {error}") from error
             if keypoint_sample is not None:
-                keypoint_batch.append(torch.stack([keypoint_sample[:, i, :] for i in index], dim=1))
+                keypoint_batch.append(keypoint_sample.index_select(1, torch.as_tensor(index, dtype=torch.long)))
             src_length_batch.append(valid_len)
             name_batch.append(name_sample)
             tgt_batch.append(tgt_sample)

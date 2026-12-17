@@ -31,6 +31,8 @@ def get_args_parser():
     parser = argparse.ArgumentParser('Visual-Language-Pretraining (VLP) V2 scripts', add_help=False)
     parser.add_argument('--batch-size', default=8, type=int)
     parser.add_argument('--epochs', default=100, type=int)
+    parser.add_argument('--amp', action='store_true', help='Use CUDA FP16 training with gradient scaling')
+    parser.add_argument('--bucket-lengths', action='store_true', help='Group similar clip lengths within shuffled pools')
 
     # distributed training parameters
     parser.add_argument('--world_size', default=2, type=int,
@@ -92,7 +94,31 @@ def main(args, config):
     train_data = S2T_Dataset(path=config['data']['train_label_path'], tokenizer=tokenizer, config=config, args=args,
                              phase='train', training_refurbish=True)
     print(train_data)
-    train_dataloader = DataLoader(train_data,
+    if args.bucket_lengths:
+        def length_batches():
+            order = torch.randperm(len(train_data)).tolist()
+            pool_size = args.batch_size * 32
+            batches = []
+            for offset in range(0, len(order), pool_size):
+                pool = sorted(order[offset:offset + pool_size],
+                              key=lambda i: train_data.raw_data[train_data.list[i]]["num_frames"])
+                batches.extend(pool[j:j + args.batch_size]
+                               for j in range(0, len(pool) - args.batch_size + 1, args.batch_size))
+            return batches
+
+        class LengthBatchSampler:
+            def __iter__(self):
+                batches = length_batches()
+                return (batches[i] for i in torch.randperm(len(batches)).tolist())
+
+            def __len__(self):
+                return len(train_data) // args.batch_size
+
+        train_dataloader = DataLoader(train_data, batch_sampler=LengthBatchSampler(),
+                                      num_workers=args.num_workers, collate_fn=train_data.collate_fn,
+                                      pin_memory=args.pin_mem)
+    else:
+        train_dataloader = DataLoader(train_data,
                                   batch_size=args.batch_size,
                                   num_workers=args.num_workers,
                                   collate_fn=train_data.collate_fn,
@@ -168,8 +194,9 @@ def main(args, config):
     start_time = time.time()
     min_loss = float('inf')
     bleu_4 = 0
+    scaler = torch.amp.GradScaler("cuda", enabled=args.amp and device.type == "cuda")
     for epoch in range(args.start_epoch, args.epochs):
-        train_stats = train_one_epoch(args, model, tokenizer, train_dataloader, optimizer, device, epoch)
+        train_stats = train_one_epoch(args, model, tokenizer, train_dataloader, optimizer, device, epoch, scaler)
         scheduler.step()
         checkpoint_paths = [output_dir / f'checkpoint.pth']
         for checkpoint_path in checkpoint_paths:
@@ -248,21 +275,27 @@ def main(args, config):
 
 def train_one_epoch(args, model: torch.nn.Module, criterion,
                     data_loader: Iterable, optimizer: torch.optim.Optimizer,
-                    device: torch.device, epoch: int):
+                    device: torch.device, epoch: int, scaler=None):
     model.train()
     metric_logger = utils.MetricLogger(delimiter="  ")
     metric_logger.add_meter('lr', utils.SmoothedValue(window_size=1, fmt='{value:.6f}'))
     header = 'Epoch: [{}/{}]'.format(epoch, args.epochs)
     print_freq = 10
     for step, (src_input) in enumerate(metric_logger.log_every(data_loader, print_freq, header)):
-        optimizer.zero_grad()
-        output = model(src_input)
+        optimizer.zero_grad(set_to_none=True)
+        with torch.autocast(device_type=device.type, dtype=torch.float16, enabled=scaler is not None and scaler.is_enabled()):
+            output = model(src_input)
         loss = output['total_loss']
         loss_value = loss.item()
         if not math.isfinite(loss_value):
             raise FloatingPointError(f"Nonfinite training loss at epoch {epoch + 1}, batch {step + 1}: {loss_value}")
-        loss.backward()
-        optimizer.step()
+        if scaler is not None and scaler.is_enabled():
+            scaler.scale(loss).backward()
+            scaler.step(optimizer)
+            scaler.update()
+        else:
+            loss.backward()
+            optimizer.step()
         metric_logger.update(loss=loss_value)
         metric_logger.update(lr=optimizer.param_groups[0]["lr"])
     if args.run:
@@ -279,6 +312,7 @@ def evaluate(args, config, dev_dataloader, model, tokenizer, epoch, beam_size=1,
     header = 'Test:'
     print_freq = 10
     results = defaultdict(dict)
+    selection_head = config['data'].get('wer_selection_head')
 
     with torch.no_grad():
         for step, (src_input) in enumerate(metric_logger.log_every(dev_dataloader, print_freq, header)):
@@ -288,6 +322,8 @@ def evaluate(args, config, dev_dataloader, model, tokenizer, epoch, beam_size=1,
                     if not 'gloss_logits' in k:
                         continue
                     logits_name = k.replace('gloss_logits', '')
+                    if selection_head is not None and logits_name.rstrip('_') != selection_head:
+                        continue
                     ctc_decode_output = model.recognition_network.decode(gloss_logits=gls_logits,
                                                                          beam_size=beam_size,
                                                                          input_lengths=output['input_lengths'])
